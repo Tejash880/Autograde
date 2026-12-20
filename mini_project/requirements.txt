@@ -4,3 +4,5 @@ werkzeug
 pypdf
 psycopg2-binary
 requests
+# Keep the existing psycopg2 default for postgresql URLs.
+SQLAlchemy>=2.0.16,<2.1
