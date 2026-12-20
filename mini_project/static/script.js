@@ -746,31 +746,82 @@ async function showGradeHistory() {
     try {
         const res  = await fetch('/api/my-grades');
         const data = await res.json();
-        if (!res.ok || data.length === 0) {
+        if (!res.ok || !Array.isArray(data)) throw new Error('Grades unavailable');
+        if (data.length === 0) {
             list.innerHTML = '<div class="empty-state"><span class="empty-icon">📋</span><p>No grades yet.</p></div>'; return;
         }
-        // Group by class
-        const byClass = {};
-        data.forEach(g => {
-            if (!byClass[g.class_id]) byClass[g.class_id] = { name: g.class_name, grades: [] };
-            byClass[g.class_id].grades.push(g);
-        });
-        list.innerHTML = Object.values(byClass).map(cls => {
-            const avg = Math.round(cls.grades.reduce((s,g) => s + g.score/g.max_marks, 0) / cls.grades.length * 100);
-            return `<div class="grade-class-group">
-                <div class="grade-class-name">${escapeHtml(cls.name)}<span class="grade-avg-badge" style="background:${avg>=80?'var(--success-bg)':avg>=50?'var(--warn-bg)':'var(--error-bg)'}; color:${avg>=80?'var(--success)':avg>=50?'var(--warn)':'var(--error)'}">Avg ${avg}%</span></div>
-                ${cls.grades.map(g => `
-                    <div class="grade-row">
-                        <div class="grade-q-text">${escapeHtml(g.question_text)}${g.question_text.length===120?'…':''}</div>
-                        <div class="grade-row-footer">
-                            <span class="score-badge score-${scoreClass(g.score,g.max_marks)}">${g.score}/${g.max_marks}</span>
-                            <span class="feedback-text">${escapeHtml(g.feedback||'')}</span>
-                            ${g.submitted_at ? `<span class="muted small">${formatDate(g.submitted_at)}</span>` : ''}
-                        </div>
-                    </div>`).join('')}
-            </div>`;
-        }).join('');
-    } catch(e) { list.innerHTML = '<p class="error-msg">Failed to load grades.</p>'; }
+        list.innerHTML = `
+            <div role="search" aria-label="Filter grades" style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:4px 0 16px;font-size:14px">
+                <input type="search" aria-label="Class or question" placeholder="Search class or question" style="flex:1 0 100%;min-width:0;box-sizing:border-box">
+                <label style="flex:1;min-width:132px">From<input type="date" style="display:block;width:100%;box-sizing:border-box"></label>
+                <label style="flex:1;min-width:132px">Through<input type="date" style="display:block;width:100%;box-sizing:border-box"></label>
+                <button type="button" class="btn-ghost small">Reset filters</button>
+                <button type="button" class="btn-ghost small" hidden>Swap dates</button>
+                <span role="status" class="muted small" style="flex-basis:100%"></span>
+            </div><div id="filtered-grades"></div>`;
+        const [query, from, through] = list.querySelectorAll('input');
+        const [reset, swap] = list.querySelectorAll('button');
+        const status = list.querySelector('[role="status"]');
+        const results = list.querySelector('#filtered-grades');
+        function dayOf(value) {
+            if (!value) return '';
+            const d = new Date(value);
+            if (!Number.isFinite(d.getTime())) return '';
+            return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+        }
+        function filterGrades() {
+            const reversed = Boolean(from.value && through.value && from.value > through.value);
+            swap.hidden = !reversed;
+            swap.style.display = reversed ? '' : 'none';
+            through.setAttribute('aria-invalid', String(reversed));
+            if (reversed) {
+                results.replaceChildren();
+                status.textContent = 'The end date is before the start date.';
+                return;
+            }
+            const term = query.value.trim().toLowerCase();
+            const visible = data.filter(g => {
+                const day = dayOf(g.submitted_at);
+                return [g.class_name, g.question_text].some(v => String(v || '').toLowerCase().includes(term))
+                    && (!from.value || day >= from.value)
+                    && (!through.value || (day && day <= through.value));
+            });
+            status.textContent = visible.length
+                ? visible.length + ' of ' + data.length + ' grades · Averages use visible grades'
+                : 'No grades match. Reset filters to see all grades.';
+            renderGrades(visible, results);
+        }
+        for (const control of [query, from, through]) control.addEventListener('input', filterGrades);
+        reset.onclick = () => { query.value = from.value = through.value = ''; filterGrades(); query.focus(); };
+        swap.onclick = () => { [from.value, through.value] = [through.value, from.value]; filterGrades(); through.focus(); };
+        filterGrades();
+    } catch(e) {
+        list.innerHTML = '<p role="alert" class="error-msg">Could not load grades. Close this panel and try again.</p>';
+    }
+}
+
+function renderGrades(data, list) {
+    // Group by class
+    const byClass = Object.create(null);
+    data.forEach(g => {
+        if (!byClass[g.class_id]) byClass[g.class_id] = { name: g.class_name, grades: [] };
+        byClass[g.class_id].grades.push(g);
+    });
+    list.innerHTML = Object.values(byClass).map(cls => {
+        const avg = Math.round(cls.grades.reduce((s,g) => s + g.score/g.max_marks, 0) / cls.grades.length * 100);
+        return `<div class="grade-class-group">
+            <div class="grade-class-name">${escapeHtml(cls.name)}<span class="grade-avg-badge" style="background:${avg>=80?'var(--success-bg)':avg>=50?'var(--warn-bg)':'var(--error-bg)'}; color:${avg>=80?'var(--success)':avg>=50?'var(--warn)':'var(--error)'}">Avg ${avg}%</span></div>
+            ${cls.grades.map(g => `
+                <div class="grade-row">
+                    <div class="grade-q-text">${escapeHtml(g.question_text)}${g.question_text.length===120?'…':''}</div>
+                    <div class="grade-row-footer">
+                        <span class="score-badge score-${scoreClass(g.score,g.max_marks)}">${g.score}/${g.max_marks}</span>
+                        <span class="feedback-text">${escapeHtml(g.feedback||'')}</span>
+                        ${g.submitted_at ? `<span class="muted small">${formatDate(g.submitted_at)}</span>` : ''}
+                    </div>
+                </div>`).join('')}
+        </div>`;
+    }).join('');
 }
 function hideGradeHistory() { document.getElementById('grade-history-overlay').classList.add('hidden'); }
 
